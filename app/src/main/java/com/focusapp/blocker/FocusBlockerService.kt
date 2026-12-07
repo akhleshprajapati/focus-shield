@@ -8,20 +8,18 @@ import android.view.accessibility.AccessibilityNodeInfo
 class FocusBlockerService : AccessibilityService() {
 
     private var lastActionTime = 0L
-    private val cooldownMs = 1200L
+    private val cooldownMs = 1400L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName) return
 
-        // Auto-complete session if timer expired in background
         BlockerPrefs.completeFocusSessionIfNeeded(this)
-
         val focusActive = BlockerPrefs.isFocusActive(this)
 
-        // 1. Full App Blocking (only during an active Focus session)
-        if (focusActive && shouldFullBlockApp(pkg)) {
+        // 1. Full App mode on YouTube/Instagram (works 24/7 when selected)
+        if (shouldFullBlockApp(pkg)) {
             if (canTriggerAction()) {
                 BlockerPrefs.incrementBlockedCount(this)
                 launchBlockedScreen(pkg)
@@ -29,9 +27,18 @@ class FocusBlockerService : AccessibilityService() {
             return
         }
 
-        // 2. 24/7 Shorts & Reels Blocking (Partial Mode)
+        // 2. Other selected apps (blocked during active Focus session)
+        if (focusActive && pkg in BlockerPrefs.getBlockedApps(this)) {
+            if (canTriggerAction()) {
+                BlockerPrefs.incrementBlockedCount(this)
+                launchBlockedScreen(pkg)
+            }
+            return
+        }
+
         val root = rootInActiveWindow ?: return
 
+        // 3. YouTube Shorts Only (24/7)
         if (pkg == BlockerPrefs.PKG_YOUTUBE &&
             BlockerPrefs.getYouTubeMode(this) == BlockerPrefs.MODE_PARTIAL
         ) {
@@ -39,9 +46,14 @@ class FocusBlockerService : AccessibilityService() {
                 BlockerPrefs.incrementBlockedCount(this)
                 performGlobalAction(GLOBAL_ACTION_BACK)
             }
-        } else if (pkg == BlockerPrefs.PKG_INSTAGRAM &&
+            return
+        }
+
+        // 4. Instagram Reels Only (24/7) - allow Messages, Profile, and Stories
+        if (pkg == BlockerPrefs.PKG_INSTAGRAM &&
             BlockerPrefs.getInstagramMode(this) == BlockerPrefs.MODE_PARTIAL
         ) {
+            if (isAllowedInstagramScreen(root)) return
             if (isInstagramReelsOpen(root) && canTriggerAction()) {
                 BlockerPrefs.incrementBlockedCount(this)
                 if (!clickNodeById(root, "com.instagram.android:id/feed_tab")) {
@@ -57,9 +69,21 @@ class FocusBlockerService : AccessibilityService() {
                 BlockerPrefs.getYouTubeMode(this) == BlockerPrefs.MODE_FULL
             BlockerPrefs.PKG_INSTAGRAM ->
                 BlockerPrefs.getInstagramMode(this) == BlockerPrefs.MODE_FULL
-            else ->
-                pkg in BlockerPrefs.getBlockedApps(this)
+            else -> false
         }
+    }
+
+    private fun isAllowedInstagramScreen(root: AccessibilityNodeInfo): Boolean {
+        val allowedIds = listOf(
+            "com.instagram.android:id/action_bar_inbox_button",
+            "com.instagram.android:id/direct_thread_container",
+            "com.instagram.android:id/profile_tab",
+            "com.instagram.android:id/reel_viewer_root"
+        )
+        if (allowedIds.any { root.findAccessibilityNodeInfosByViewId(it).isNotEmpty() }) {
+            return true
+        }
+        return hasContentDescContaining(root, listOf("Direct", "Message", "Messages", "Profile", "Story"))
     }
 
     private fun isYouTubeShortsOpen(root: AccessibilityNodeInfo): Boolean {
@@ -77,12 +101,25 @@ class FocusBlockerService : AccessibilityService() {
     private fun isInstagramReelsOpen(root: AccessibilityNodeInfo): Boolean {
         val reelsViewerIds = listOf(
             "com.instagram.android:id/clips_viewer_view_pager",
-            "com.instagram.android:id/clips_viewer_fragment",
-            "com.instagram.android:id/reel_pager"
+            "com.instagram.android:id/clips_viewer_fragment"
         )
         return reelsViewerIds.any { id ->
             root.findAccessibilityNodeInfosByViewId(id).isNotEmpty()
         }
+    }
+
+    private fun hasContentDescContaining(node: AccessibilityNodeInfo?, keywords: List<String>): Boolean {
+        if (node == null) return false
+        val desc = node.contentDescription?.toString()?.lowercase()
+        if (desc != null && keywords.any { desc.contains(it.lowercase()) }) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            if (hasContentDescContaining(node.getChild(i), keywords)) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun clickNodeById(root: AccessibilityNodeInfo, viewId: String): Boolean {

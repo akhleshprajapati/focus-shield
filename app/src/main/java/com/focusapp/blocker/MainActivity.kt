@@ -506,4 +506,4 @@ fun FocusShieldApp(
                         color = textMuted,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 8.dp)
-                    )
+                    )}

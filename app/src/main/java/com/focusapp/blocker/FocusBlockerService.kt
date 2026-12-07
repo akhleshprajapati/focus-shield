@@ -49,7 +49,7 @@ class FocusBlockerService : AccessibilityService() {
             return
         }
 
-        // 4. Instagram Reels Only (24/7) - allow Messages, Profile, and Stories
+        // 4. Instagram Reels Only (24/7) - keep Messages, Profile, and Stories accessible
         if (pkg == BlockerPrefs.PKG_INSTAGRAM &&
             BlockerPrefs.getInstagramMode(this) == BlockerPrefs.MODE_PARTIAL
         ) {
@@ -74,14 +74,15 @@ class FocusBlockerService : AccessibilityService() {
     }
 
     private fun isAllowedInstagramScreen(root: AccessibilityNodeInfo): Boolean {
-        val threadOrStoryIds = listOf(
+        val allowedIds = listOf(
             "com.instagram.android:id/direct_thread_container",
-            "com.instagram.android:id/reel_viewer_root"
+            "com.instagram.android:id/reel_viewer_root",
+            "com.instagram.android:id/profile_header_full_name"
         )
-        if (threadOrStoryIds.any { root.findAccessibilityNodeInfosByViewId(it).isNotEmpty() }) {
+        if (allowedIds.any { root.findAccessibilityNodeInfosByViewId(it).isNotEmpty() }) {
             return true
         }
-        return hasTextOrDescContaining(root, listOf("Direct", "Message", "Messages", "Profile", "Story"))
+        return hasSelectedTabDesc(root, listOf("Direct", "Message", "Messages", "Profile"))
     }
 
     private fun isYouTubeShortsOpen(root: AccessibilityNodeInfo): Boolean {
@@ -106,20 +107,19 @@ class FocusBlockerService : AccessibilityService() {
         if (reelsViewerIds.any { root.findAccessibilityNodeInfosByViewId(it).isNotEmpty() }) {
             return true
         }
-        return hasTextOrDescContaining(root, listOf("Reels", "Use audio", "Audio"))
+        return hasSelectedTabDesc(root, listOf("Reels"))
     }
 
-    private fun hasTextOrDescContaining(node: AccessibilityNodeInfo?, keywords: List<String>): Boolean {
+    private fun hasSelectedTabDesc(node: AccessibilityNodeInfo?, keywords: List<String>): Boolean {
         if (node == null) return false
-        val desc = node.contentDescription?.toString()?.lowercase()
-        val text = node.text?.toString()?.lowercase()
-        val matches = keywords.any { kw ->
-            val target = kw.lowercase()
-            (desc != null && desc.contains(target)) || (text != null && text.contains(target))
+        if (node.isSelected) {
+            val desc = node.contentDescription?.toString()?.lowercase()
+            if (desc != null && keywords.any { desc.contains(it.lowercase()) }) {
+                return true
+            }
         }
-        if (matches) return true
         for (i in 0 until node.childCount) {
-            if (hasTextOrDescContaining(node.getChild(i), keywords)) {
+            if (hasSelectedTabDesc(node.getChild(i), keywords)) {
                 return true
             }
         }

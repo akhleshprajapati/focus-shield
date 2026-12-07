@@ -15,21 +15,28 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
+
+data class InstalledApp(val name: String, val packageName: String)
 
 class MainActivity : ComponentActivity() {
 
     private val serviceEnabledState = mutableStateOf(false)
+    private val resumeTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             FocusShieldApp(
                 serviceEnabled = serviceEnabledState.value,
+                resumeTick = resumeTick.intValue,
                 onOpenAccessibility = {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
@@ -44,35 +51,102 @@ class MainActivity : ComponentActivity() {
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         )
         serviceEnabledState.value = enabledServices?.contains(packageName) == true
+        BlockerPrefs.completeFocusSessionIfNeeded(this)
+        resumeTick.intValue += 1
     }
 }
 
 @Composable
 fun FocusShieldApp(
     serviceEnabled: Boolean,
+    resumeTick: Int,
     onOpenAccessibility: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val bgDark = Color(0xFF0A0A10)
     val cardDark = Color(0xFF151522)
     val accent = Color(0xFF7C4DFF)
+    val green = Color(0xFF34D399)
+    val red = Color(0xFFEF4444)
     val textPrimary = Color(0xFFF3F4F6)
     val textMuted = Color(0xFF9CA3AF)
 
     var selectedMinutes by remember { mutableIntStateOf(25) }
-    var remainingSeconds by remember { mutableIntStateOf(25 * 60) }
     var isRunning by remember { mutableStateOf(BlockerPrefs.isFocusActive(context)) }
-    var blockShorts by remember { mutableStateOf(BlockerPrefs.isBlockShortsEnabled(context)) }
+    var remainingSeconds by remember {
+        mutableIntStateOf(
+            if (BlockerPrefs.isFocusActive(context)) BlockerPrefs.getRemainingSeconds(context)
+            else 25 * 60
+        )
+    }
+    var strictMode by remember { mutableStateOf(BlockerPrefs.isStrictMode(context)) }
+    var youtubeMode by remember { mutableStateOf(BlockerPrefs.getYouTubeMode(context)) }
+    var instagramMode by remember { mutableStateOf(BlockerPrefs.getInstagramMode(context)) }
     var blockedApps by remember { mutableStateOf(BlockerPrefs.getBlockedApps(context)) }
+    var blockedToday by remember { mutableIntStateOf(BlockerPrefs.getBlockedCountToday(context)) }
+    var focusMinutesToday by remember { mutableIntStateOf(BlockerPrefs.getFocusMinutesToday(context)) }
 
-    LaunchedEffect(isRunning, remainingSeconds) {
-        if (isRunning && remainingSeconds > 0) {
+    var searchQuery by remember { mutableStateOf("") }
+    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var loadingApps by remember { mutableStateOf(true) }
+
+    // Sync state whenever returning to the app
+    LaunchedEffect(resumeTick) {
+        BlockerPrefs.completeFocusSessionIfNeeded(context)
+        isRunning = BlockerPrefs.isFocusActive(context)
+        remainingSeconds = if (isRunning) BlockerPrefs.getRemainingSeconds(context) else selectedMinutes * 60
+        blockedToday = BlockerPrefs.getBlockedCountToday(context)
+        focusMinutesToday = BlockerPrefs.getFocusMinutesToday(context)
+    }
+
+    // Background-accurate countdown tick
+    LaunchedEffect(isRunning) {
+        while (isRunning) {
+            val secs = BlockerPrefs.getRemainingSeconds(context)
+            remainingSeconds = secs
+            if (secs <= 0) {
+                BlockerPrefs.completeFocusSessionIfNeeded(context)
+                isRunning = false
+                remainingSeconds = selectedMinutes * 60
+                focusMinutesToday = BlockerPrefs.getFocusMinutesToday(context)
+                break
+            }
             delay(1000L)
-            remainingSeconds -= 1
-        } else if (isRunning && remainingSeconds == 0) {
-            isRunning = false
-            BlockerPrefs.setFocusActive(context, false)
         }
+    }
+
+    // Load all launchable installed apps off the main thread
+    LaunchedEffect(Unit) {
+        val apps = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolved = pm.queryIntentActivities(intent, 0)
+            resolved
+                .map { info ->
+                    InstalledApp(
+                        name = info.loadLabel(pm).toString(),
+                        packageName = info.activityInfo.packageName
+                    )
+                }
+                .distinctBy { it.packageName }
+                .filter {
+                    it.packageName != context.packageName &&
+                        it.packageName != BlockerPrefs.PKG_YOUTUBE &&
+                        it.packageName != BlockerPrefs.PKG_INSTAGRAM
+                }
+                .sortedBy { it.name.lowercase(Locale.US) }
+        }
+        installedApps = apps
+        loadingApps = false
+    }
+
+    val filteredApps = remember(installedApps, searchQuery, blockedApps) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        installedApps
+            .filter { q.isEmpty() || it.name.lowercase(Locale.US).contains(q) }
+            .sortedByDescending { it.packageName in blockedApps }
     }
 
     val minutes = remainingSeconds / 60
@@ -87,15 +161,28 @@ fun FocusShieldApp(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        Text(
-            text = "FocusShield",
-            color = textPrimary,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "FocusShield",
+                color = textPrimary,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "v2.0",
+                color = accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
 
+        // Blocker Engine Status
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = if (serviceEnabled) Color(0xFF122B22) else Color(0xFF2B1419)
@@ -113,12 +200,12 @@ fun FocusShieldApp(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (serviceEnabled) "Blocker Engine: Active" else "Blocker Engine: Off",
-                        color = if (serviceEnabled) Color(0xFF34D399) else Color(0xFFF87171),
+                        color = if (serviceEnabled) green else Color(0xFFF87171),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp
                     )
                     Text(
-                        text = if (serviceEnabled) "Ready to block distractions" else "Enable Accessibility permission",
+                        text = if (serviceEnabled) "Protecting your focus" else "Enable Accessibility permission",
                         color = textMuted,
                         fontSize = 12.sp
                     )
@@ -134,6 +221,52 @@ fun FocusShieldApp(
             }
         }
 
+        // Daily Stats Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = cardDark),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "$blockedToday",
+                        color = green,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "Blocked today",
+                        color = textMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = cardDark),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "${focusMinutesToday}m",
+                        color = accent,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "Focused today",
+                        color = textMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        // Focus Timer Card
         Card(
             colors = CardDefaults.cardColors(containerColor = cardDark),
             shape = RoundedCornerShape(20.dp),
@@ -142,13 +275,15 @@ fun FocusShieldApp(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .padding(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = if (isRunning) "DEEP FOCUS MODE" else "READY TO FOCUS",
-                    color = accent,
+                    text = if (isRunning) {
+                        if (strictMode) "STRICT FOCUS LOCKED" else "DEEP FOCUS MODE"
+                    } else "READY TO FOCUS",
+                    color = if (isRunning && strictMode) red else accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.5.sp
@@ -157,12 +292,15 @@ fun FocusShieldApp(
                 Text(
                     text = formattedTime,
                     color = textPrimary,
-                    fontSize = 58.sp,
+                    fontSize = 56.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1, 25, 45).forEach { mins ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf(1, 15, 25, 45, 60).forEach { mins ->
                         OutlinedButton(
                             onClick = {
                                 if (!isRunning) {
@@ -170,24 +308,67 @@ fun FocusShieldApp(
                                     remainingSeconds = mins * 60
                                 }
                             },
-                            enabled = !isRunning
+                            enabled = !isRunning,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("${mins}m", color = if (selectedMinutes == mins) accent else textMuted)
+                            Text(
+                                text = "${mins}m",
+                                fontSize = 12.sp,
+                                color = if (selectedMinutes == mins) accent else textMuted
+                            )
                         }
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Strict Mode",
+                            color = textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Locks Stop & Reset until timer ends",
+                            color = textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = strictMode,
+                        enabled = !isRunning,
+                        onCheckedChange = {
+                            strictMode = it
+                            BlockerPrefs.setStrictMode(context, it)
+                        }
+                    )
                 }
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val stopLocked = isRunning && strictMode
                     Button(
                         onClick = {
-                            isRunning = !isRunning
-                            BlockerPrefs.setFocusActive(context, isRunning)
+                            if (!isRunning) {
+                                BlockerPrefs.startFocusSession(context, selectedMinutes)
+                                remainingSeconds = selectedMinutes * 60
+                                isRunning = true
+                            } else if (!strictMode) {
+                                BlockerPrefs.stopFocusSession(context)
+                                isRunning = false
+                                remainingSeconds = selectedMinutes * 60
+                            }
                         },
+                        enabled = !stopLocked,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isRunning) Color(0xFFEF4444) else accent
+                            containerColor = if (isRunning) red else accent
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -195,7 +376,11 @@ fun FocusShieldApp(
                             .height(50.dp)
                     ) {
                         Text(
-                            text = if (isRunning) "Stop Focus" else "Start Focus",
+                            text = when {
+                                stopLocked -> "Locked"
+                                isRunning -> "Stop Focus"
+                                else -> "Start Focus"
+                            },
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
@@ -203,89 +388,122 @@ fun FocusShieldApp(
 
                     OutlinedButton(
                         onClick = {
-                            isRunning = false
-                            BlockerPrefs.setFocusActive(context, false)
-                            remainingSeconds = selectedMinutes * 60
+                            if (!stopLocked) {
+                                BlockerPrefs.stopFocusSession(context)
+                                isRunning = false
+                                remainingSeconds = selectedMinutes * 60
+                            }
                         },
+                        enabled = !stopLocked,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(50.dp)
                     ) {
-                        Text("Reset", color = textPrimary)
+                        Text("Reset", color = if (stopLocked) textMuted else textPrimary)
                     }
                 }
             }
         }
 
+        // Per-App Smart Controls (YouTube & Instagram)
         Card(
             colors = CardDefaults.cardColors(containerColor = cardDark),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Block Reels & Shorts",
-                        color = textPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp
-                    )
-                    Text(
-                        text = "Keeps YouTube & Instagram DMs usable",
-                        color = textMuted,
-                        fontSize = 12.sp
-                    )
-                }
-                Switch(
-                    checked = blockShorts,
-                    onCheckedChange = {
-                        blockShorts = it
-                        BlockerPrefs.setBlockShortsEnabled(context, it)
-                    }
-                )
-            }
-        }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = cardDark),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Apps Blocked During Focus",
+                    text = "Smart Video Controls",
                     color = textPrimary,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 16.sp
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Shorts/Reels Only works 24/7. Full App blocks during Focus.",
+                    color = textMuted,
+                    fontSize = 12.sp
+                )
 
-                BlockerPrefs.defaultApps.forEach { (appName, pkgName) ->
-                    val isChecked = pkgName in blockedApps
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = appName, color = textPrimary, fontSize = 15.sp)
-                        Checkbox(
-                            checked = isChecked,
-                            onCheckedChange = { checked ->
-                                val updated = if (checked) blockedApps + pkgName else blockedApps - pkgName
-                                blockedApps = updated
-                                BlockerPrefs.setBlockedApps(context, updated)
-                            }
-                        )
+                ModeSelectorRow(
+                    title = "YouTube",
+                    selectedMode = youtubeMode,
+                    partialLabel = "Shorts Only",
+                    accent = accent,
+                    textPrimary = textPrimary,
+                    textMuted = textMuted,
+                    onSelect = { mode ->
+                        youtubeMode = mode
+                        BlockerPrefs.setYouTubeMode(context, mode)
                     }
-                }
+                )
+
+                HorizontalDivider(color = Color(0xFF252538))
+
+                ModeSelectorRow(
+                    title = "Instagram",
+                    selectedMode = instagramMode,
+                    partialLabel = "Reels Only",
+                    accent = accent,
+                    textPrimary = textPrimary,
+                    textMuted = textMuted,
+                    onSelect = { mode ->
+                        instagramMode = mode
+                        BlockerPrefs.setInstagramMode(context, mode)
+                    }
+                )
             }
         }
-    }
-}
+
+        // All Installed Apps Picker + Search
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cardDark),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Other Apps Blocked During Focus",
+                        color = textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        text = "${blockedApps.size} selected",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search installed apps...", color = textMuted, fontSize = 14.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = textPrimary,
+                        unfocusedTextColor = textPrimary,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = Color(0xFF2D2D44)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (loadingApps) {
+                    Text(
+                        text = "Loading installed apps...",
+                        color = textMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )

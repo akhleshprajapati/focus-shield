@@ -27,7 +27,7 @@ class FocusBlockerService : AccessibilityService() {
             return
         }
 
-        // 2. Other selected apps (blocked during active Focus session)
+        // 2. Other selected apps (blocked during an active Focus session)
         if (focusActive && pkg in BlockerPrefs.getBlockedApps(this)) {
             if (canTriggerAction()) {
                 BlockerPrefs.incrementBlockedCount(this)
@@ -74,16 +74,14 @@ class FocusBlockerService : AccessibilityService() {
     }
 
     private fun isAllowedInstagramScreen(root: AccessibilityNodeInfo): Boolean {
-        val allowedIds = listOf(
-            "com.instagram.android:id/action_bar_inbox_button",
+        val threadOrStoryIds = listOf(
             "com.instagram.android:id/direct_thread_container",
-            "com.instagram.android:id/profile_tab",
             "com.instagram.android:id/reel_viewer_root"
         )
-        if (allowedIds.any { root.findAccessibilityNodeInfosByViewId(it).isNotEmpty() }) {
+        if (threadOrStoryIds.any { root.findAccessibilityNodeInfosByViewId(it).isNotEmpty() }) {
             return true
         }
-        return hasContentDescContaining(root, listOf("Direct", "Message", "Messages", "Profile", "Story"))
+        return hasTextOrDescContaining(root, listOf("Direct", "Message", "Messages", "Profile", "Story"))
     }
 
     private fun isYouTubeShortsOpen(root: AccessibilityNodeInfo): Boolean {
@@ -101,21 +99,27 @@ class FocusBlockerService : AccessibilityService() {
     private fun isInstagramReelsOpen(root: AccessibilityNodeInfo): Boolean {
         val reelsViewerIds = listOf(
             "com.instagram.android:id/clips_viewer_view_pager",
-            "com.instagram.android:id/clips_viewer_fragment"
+            "com.instagram.android:id/clips_viewer_fragment",
+            "com.instagram.android:id/clips_video_container",
+            "com.instagram.android:id/reel_pager"
         )
-        return reelsViewerIds.any { id ->
-            root.findAccessibilityNodeInfosByViewId(id).isNotEmpty()
-        }
-    }
-
-    private fun hasContentDescContaining(node: AccessibilityNodeInfo?, keywords: List<String>): Boolean {
-        if (node == null) return false
-        val desc = node.contentDescription?.toString()?.lowercase()
-        if (desc != null && keywords.any { desc.contains(it.lowercase()) }) {
+        if (reelsViewerIds.any { root.findAccessibilityNodeInfosByViewId(it).isNotEmpty() }) {
             return true
         }
+        return hasTextOrDescContaining(root, listOf("Reels", "Use audio", "Audio"))
+    }
+
+    private fun hasTextOrDescContaining(node: AccessibilityNodeInfo?, keywords: List<String>): Boolean {
+        if (node == null) return false
+        val desc = node.contentDescription?.toString()?.lowercase()
+        val text = node.text?.toString()?.lowercase()
+        val matches = keywords.any { kw ->
+            val target = kw.lowercase()
+            (desc != null && desc.contains(target)) || (text != null && text.contains(target))
+        }
+        if (matches) return true
         for (i in 0 until node.childCount) {
-            if (hasContentDescContaining(node.getChild(i), keywords)) {
+            if (hasTextOrDescContaining(node.getChild(i), keywords)) {
                 return true
             }
         }

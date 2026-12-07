@@ -90,7 +90,6 @@ fun FocusShieldApp(
     var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(true) }
 
-    // Sync state whenever returning to the app
     LaunchedEffect(resumeTick) {
         BlockerPrefs.completeFocusSessionIfNeeded(context)
         isRunning = BlockerPrefs.isFocusActive(context)
@@ -99,7 +98,6 @@ fun FocusShieldApp(
         focusMinutesToday = BlockerPrefs.getFocusMinutesToday(context)
     }
 
-    // Background-accurate countdown tick
     LaunchedEffect(isRunning) {
         while (isRunning) {
             val secs = BlockerPrefs.getRemainingSeconds(context)
@@ -115,7 +113,6 @@ fun FocusShieldApp(
         }
     }
 
-    // Load all launchable installed apps off the main thread
     LaunchedEffect(Unit) {
         val apps = withContext(Dispatchers.IO) {
             val pm = context.packageManager
@@ -182,7 +179,6 @@ fun FocusShieldApp(
             )
         }
 
-        // Blocker Engine Status
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = if (serviceEnabled) Color(0xFF122B22) else Color(0xFF2B1419)
@@ -221,7 +217,6 @@ fun FocusShieldApp(
             }
         }
 
-        // Daily Stats Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -266,7 +261,6 @@ fun FocusShieldApp(
             }
         }
 
-        // Focus Timer Card
         Card(
             colors = CardDefaults.cardColors(containerColor = cardDark),
             shape = RoundedCornerShape(20.dp),
@@ -404,7 +398,6 @@ fun FocusShieldApp(
             }
         }
 
-        // Per-App Smart Controls (YouTube & Instagram)
         Card(
             colors = CardDefaults.cardColors(containerColor = cardDark),
             shape = RoundedCornerShape(16.dp),
@@ -456,7 +449,6 @@ fun FocusShieldApp(
             }
         }
 
-        // All Installed Apps Picker + Search
         Card(
             colors = CardDefaults.cardColors(containerColor = cardDark),
             shape = RoundedCornerShape(16.dp),
@@ -506,4 +498,96 @@ fun FocusShieldApp(
                         color = textMuted,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 8.dp)
-                    )}
+                    )
+                } else if (filteredApps.isEmpty()) {
+                    Text(
+                        text = "No matching apps found.",
+                        color = textMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    filteredApps.forEach { app -> val isChecked = app.packageName in blockedApps
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = app.name,
+                                color = textPrimary,
+                                fontSize = 15.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { checked ->
+                                    val updated = if (checked) {
+                                        blockedApps + app.packageName
+                                    } else {
+                                        blockedApps - app.packageName
+                                    }
+                                    blockedApps = updated
+                                    BlockerPrefs.setBlockedApps(context, updated)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+fun ModeSelectorRow(
+    title: String,
+    selectedMode: String,
+    partialLabel: String,
+    accent: Color,
+    textPrimary: Color,
+    textMuted: Color,
+    onSelect: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            color = textPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val options = listOf(
+                BlockerPrefs.MODE_OFF to "Off",
+                BlockerPrefs.MODE_PARTIAL to partialLabel,
+                BlockerPrefs.MODE_FULL to "Full App"
+            )
+            options.forEach { (mode, label) ->
+                val isSelected = selectedMode == mode
+                Button(
+                    onClick = { onSelect(mode) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isSelected) accent else Color(0xFF222236)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) Color.White else textMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+    }
+}

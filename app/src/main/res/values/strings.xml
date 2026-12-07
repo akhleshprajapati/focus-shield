@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FocusShield</string>
+    <string name="accessibility_service_description">Blocks distracting apps, Instagram Reels, and YouTube Shorts while active.</string>
+</resources>
